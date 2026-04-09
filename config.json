@@ -1,0 +1,27 @@
+{
+  "routes": [
+    {
+      "name": "Tucumán to Buenos Aires",
+      "origin": "TUC",
+      "destination": "AEP",
+      "alternative_destinations": ["EZE"],
+      "date": "2026-05-01",
+      "max_price": 50
+    },
+    {
+      "name": "Buenos Aires to Rio de Janeiro",
+      "origin": "EZE",
+      "destination": "GIG",
+      "alternative_origins": ["AEP"],
+      "date": "2026-05-02",
+      "max_price": 250
+    }
+  ],
+  "excluded_airlines": ["FO"],
+  "departure_time_filter": "before_afternoon",
+  "direct_flights_only": true,
+  "email_from": "calvoledesma91@gmail.com",
+  "email_to": "calvoledesma91@gmail.com",
+  "check_interval_hours": 6,
+  "currency": "USD"
+}
