@@ -23,5 +23,6 @@
   "email_from": "calvoledesma91@gmail.com",
   "email_to": "calvoledesma91@gmail.com",
   "check_interval_hours": 6,
-  "currency": "USD"
+  "currency": "USD",
+  "ars_to_usd_rate": 1000
 }

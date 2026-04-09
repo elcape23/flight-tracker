@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from typing import List, Dict, Optional
 import asyncio
 from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeout
+import re
 
 class FlightTracker:
     def __init__(self, config_path='config.json'):
@@ -16,6 +17,8 @@ class FlightTracker:
             self.config = json.load(f)
         
         self.email_password = os.getenv('EMAIL_PASSWORD')
+        # Approximate ARS to USD conversion (update if needed)
+        self.ars_to_usd_rate = 1000  # 1000 ARS ≈ 1 USD (approximate)
         
     async def search_google_flights(self, route: Dict) -> List[Dict]:
         """Scrape Google Flights for flight information"""
@@ -37,7 +40,7 @@ class FlightTracker:
                 try:
                     route_flights = await self._scrape_route(origin, destination, route)
                     flights.extend(route_flights)
-                    await asyncio.sleep(2)  # Be nice to Google
+                    await asyncio.sleep(3)  # Be nice to Google
                 except Exception as e:
                     print(f"    ⚠️  Error searching {origin}-{destination}: {str(e)[:100]}")
         
@@ -47,37 +50,58 @@ class FlightTracker:
         """Scrape a specific route on Google Flights"""
         flights = []
         
-        # Build Google Flights URL
-        url = f"https://www.google.com/travel/flights?q=flights%20from%20{origin}%20to%20{destination}%20on%20{route['date']}"
+        # Build Google Flights URL - use .com.ar for Argentine searches
+        url = f"https://www.google.com/travel/flights?q=flights%20from%20{origin}%20to%20{destination}%20on%20{route['date']}&hl=es-AR"
         
         async with async_playwright() as p:
             browser = await p.chromium.launch(headless=True)
             context = await browser.new_context(
                 viewport={'width': 1920, 'height': 1080},
+                locale='es-AR',  # Argentina locale
                 user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
             )
             page = await context.new_page()
             
             try:
+                print(f"    → Loading {origin}-{destination}...")
                 # Navigate to Google Flights
-                await page.goto(url, wait_until='networkidle', timeout=30000)
+                await page.goto(url, wait_until='networkidle', timeout=45000)
                 
                 # Wait for results to load
-                await asyncio.sleep(5)
+                await asyncio.sleep(8)
                 
-                # Look for "Best departing flights" section
-                flight_cards = await page.query_selector_all('[jsname="IWWJNc"]')
+                # Get all text content from the page
+                page_text = await page.content()
                 
-                if not flight_cards:
-                    print(f"    ℹ️  No flights found for {origin}-{destination}")
+                # Try multiple selectors for flight results
+                selectors = [
+                    'li[class*="pIav"]',  # Common Google Flights flight card
+                    'div[jsname="IWWJNc"]',
+                    'li.pIav',
+                    'div[role="listitem"]'
+                ]
+                
+                flight_elements = []
+                for selector in selectors:
+                    elements = await page.query_selector_all(selector)
+                    if elements:
+                        flight_elements = elements
+                        print(f"    ✓ Found {len(elements)} results using selector: {selector}")
+                        break
+                
+                if not flight_elements:
+                    # Try to extract from raw text as fallback
+                    print(f"    ⚠️  No flight cards found, trying text extraction...")
+                    flights_from_text = self._extract_from_text(page_text, origin, destination)
                     await browser.close()
-                    return []
+                    return flights_from_text
                 
-                print(f"    ✓ Found {len(flight_cards)} flight options for {origin}-{destination}")
+                print(f"    ✓ Processing {len(flight_elements)} flight options")
                 
-                for card in flight_cards[:10]:  # Process top 10 results
+                for element in flight_elements[:15]:  # Process top 15 results
                     try:
-                        flight_data = await self._extract_flight_data(card, origin, destination, route)
+                        text = await element.inner_text()
+                        flight_data = self._parse_flight_text(text, origin, destination, route)
                         if flight_data:
                             flights.append(flight_data)
                     except Exception as e:
@@ -86,61 +110,121 @@ class FlightTracker:
             except PlaywrightTimeout:
                 print(f"    ⏱️  Timeout loading {origin}-{destination}")
             except Exception as e:
-                print(f"    ❌ Error: {str(e)[:100]}")
+                print(f"    ❌ Error: {str(e)[:150]}")
             finally:
                 await browser.close()
         
+        print(f"    ✓ Extracted {len(flights)} flights from {origin}-{destination}")
         return flights
     
-    async def _extract_flight_data(self, card, origin: str, destination: str, route: Dict) -> Optional[Dict]:
-        """Extract flight information from a result card"""
+    def _extract_from_text(self, html_content: str, origin: str, destination: str) -> List[Dict]:
+        """Extract flight data from raw HTML text as fallback"""
+        flights = []
+        
+        # Look for ARS prices (e.g., "$ 40.000" or "$40000" or "ARS 40,000")
+        ars_pattern = r'\$?\s*(\d{1,3}(?:[.,]\d{3})*)\s*(?:ARS|pesos)?'
+        matches = re.findall(ars_pattern, html_content)
+        
+        for match in matches[:5]:  # Take first 5 prices found
+            try:
+                # Clean the price string
+                price_str = match.replace('.', '').replace(',', '')
+                price_ars = float(price_str)
+                
+                # Convert to USD
+                price_usd = price_ars / self.ars_to_usd_rate
+                
+                if price_ars > 10000:  # Likely a valid flight price in ARS
+                    flights.append({
+                        'origin': origin,
+                        'destination': destination,
+                        'price': price_usd,
+                        'price_ars': price_ars,
+                        'currency': 'USD',
+                        'departure_time': 'Unknown',
+                        'arrival_time': 'Unknown',
+                        'airline': 'Unknown',
+                        'duration': 'Unknown',
+                        'is_direct': True,  # Assume direct
+                        'stops': 'Unknown',
+                        'source': 'text_extraction'
+                    })
+            except:
+                continue
+        
+        return flights
+    
+    def _parse_flight_text(self, text: str, origin: str, destination: str, route: Dict) -> Optional[Dict]:
+        """Parse flight information from element text"""
         try:
-            # Extract price
-            price_text = await card.text_content()
+            # Look for price in ARS (Argentine Pesos)
+            # Patterns: "$ 40.000", "$40000", "ARS 40,000"
+            ars_patterns = [
+                r'\$\s*(\d{1,3}(?:\.\d{3})+)',  # $ 40.000
+                r'\$(\d{4,6})',  # $40000
+                r'ARS\s*(\d{1,3}(?:[.,]\d{3})+)',  # ARS 40,000
+                r'(\d{1,3}(?:\.\d{3})+)\s*(?:pesos|ARS)',  # 40.000 pesos
+            ]
             
-            # Look for price patterns (USD, ARS, etc.)
-            import re
-            price_match = re.search(r'\$?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{2})?)', price_text)
-            if not price_match:
-                return None
+            price_ars = None
+            for pattern in ars_patterns:
+                match = re.search(pattern, text)
+                if match:
+                    price_str = match.group(1).replace('.', '').replace(',', '')
+                    price_ars = float(price_str)
+                    break
             
-            price_str = price_match.group(1).replace(',', '')
-            price = float(price_str)
+            if not price_ars:
+                # Try USD pattern as fallback
+                usd_match = re.search(r'US?\$\s*(\d+)', text)
+                if usd_match:
+                    price_usd = float(usd_match.group(1))
+                    price_ars = price_usd * self.ars_to_usd_rate
+                else:
+                    return None
             
-            # Extract time information
-            times = await card.query_selector_all('[class*="time"]')
-            departure_time = None
-            arrival_time = None
-            
-            if len(times) >= 2:
-                departure_time = await times[0].text_content()
-                arrival_time = await times[1].text_content()
+            # Convert ARS to USD
+            price_usd = price_ars / self.ars_to_usd_rate
             
             # Extract airline
-            airline_elem = await card.query_selector('[class*="airline"]')
-            airline = await airline_elem.text_content() if airline_elem else "Unknown"
+            airlines = ['JetSmart', 'Flybondi', 'Aerolíneas Argentinas', 'LATAM', 'GOL', 'Avianca']
+            airline = 'Unknown'
+            for carrier in airlines:
+                if carrier.lower() in text.lower():
+                    airline = carrier
+                    break
+            
+            # Extract times (look for HH:MM pattern)
+            times = re.findall(r'(\d{1,2}:\d{2})', text)
+            departure_time = times[0] if len(times) > 0 else 'Unknown'
+            arrival_time = times[1] if len(times) > 1 else 'Unknown'
+            
+            # Check if direct
+            is_direct = 'escala' not in text.lower() and 'parada' not in text.lower() and 'stop' not in text.lower()
+            stops = 'Directo' if is_direct else 'Con escalas'
             
             # Extract duration
-            duration_elem = await card.query_selector('[class*="duration"]')
-            duration = await duration_elem.text_content() if duration_elem else "Unknown"
-            
-            # Check if it's a direct flight
-            stops_elem = await card.query_selector('[class*="stop"]')
-            stops_text = await stops_elem.text_content() if stops_elem else ""
-            is_direct = "nonstop" in stops_text.lower() or "direct" in stops_text.lower()
+            duration_match = re.search(r'(\d+)\s*h\s*(\d+)?\s*m', text)
+            if duration_match:
+                hours = duration_match.group(1)
+                mins = duration_match.group(2) or '0'
+                duration = f"{hours}h {mins}m"
+            else:
+                duration = 'Unknown'
             
             return {
                 'origin': origin,
                 'destination': destination,
-                'price': price,
-                'currency': 'USD',  # Google Flights usually shows USD
+                'price': price_usd,
+                'price_ars': price_ars,
+                'currency': 'USD',
                 'departure_time': departure_time,
                 'arrival_time': arrival_time,
-                'airline': airline.strip(),
-                'duration': duration.strip(),
+                'airline': airline,
+                'duration': duration,
                 'is_direct': is_direct,
-                'stops': stops_text.strip(),
-                'raw_text': price_text[:200]  # For debugging
+                'stops': stops,
+                'raw_text': text[:300]
             }
             
         except Exception as e:
@@ -152,19 +236,21 @@ class FlightTracker:
         
         for flight in flights:
             try:
-                # Check price
+                # Check price (in USD)
                 if flight['price'] > route['max_price']:
                     continue
                 
                 # Check if direct flight only
-                if self.config['direct_flights_only'] and not flight['is_direct']:
+                if self.config.get('direct_flights_only') and not flight['is_direct']:
                     continue
                 
                 # Check airline exclusions
                 airline_lower = flight['airline'].lower()
                 excluded = False
-                for excluded_code in self.config['excluded_airlines']:
-                    if excluded_code.lower() in airline_lower or self._get_airline_name(excluded_code).lower() in airline_lower:
+                
+                for excluded_code in self.config.get('excluded_airlines', []):
+                    airline_name = self._get_airline_name(excluded_code).lower()
+                    if excluded_code.lower() in airline_lower or airline_name in airline_lower:
                         excluded = True
                         break
                 
@@ -172,26 +258,14 @@ class FlightTracker:
                     continue
                 
                 # Check departure time (before afternoon = before 12:00 PM)
-                if flight['departure_time']:
-                    try:
-                        # Extract hour from time string (e.g., "9:30 AM" or "11:45")
-                        time_str = flight['departure_time'].strip()
-                        
-                        if 'PM' in time_str.upper():
-                            hour = int(time_str.split(':')[0])
-                            if hour != 12:  # 12 PM is noon, which is acceptable
-                                continue
-                        elif 'AM' in time_str.upper():
-                            hour = int(time_str.split(':')[0])
-                            if hour == 12:  # 12 AM is midnight
-                                continue
-                        else:
-                            # 24-hour format
-                            hour = int(time_str.split(':')[0])
+                if self.config.get('departure_time_filter') == 'before_afternoon':
+                    if flight['departure_time'] and flight['departure_time'] != 'Unknown':
+                        try:
+                            hour = int(flight['departure_time'].split(':')[0])
                             if hour >= 12:
                                 continue
-                    except:
-                        pass  # If we can't parse time, include it anyway
+                        except:
+                            pass  # If can't parse, include it anyway
                 
                 filtered.append(flight)
                 
@@ -223,59 +297,67 @@ class FlightTracker:
         if not flights:
             return
         
+        if not self.email_password:
+            print(f"  ⚠️  EMAIL_PASSWORD not set - skipping email notification")
+            print(f"  💡 {len(flights)} flights found but can't send email!")
+            return
+        
         min_price = min(f['price'] for f in flights)
-        subject = f"✈️ Flight Alert: {route['name']} - Prices from ${min_price:.2f}"
+        min_price_ars = min(f.get('price_ars', 0) for f in flights)
+        
+        subject = f"✈️ ¡Vuelo Barato! {route['name']} - Desde ${min_price:.0f} USD (ARS {min_price_ars:,.0f})"
         
         # Build email body
         body = f"""
         <html>
         <body style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
-            <h2 style="color: #2563eb;">🎉 Great News! Flights Found Below Your Target Price</h2>
+            <h2 style="color: #2563eb;">🎉 ¡Vuelos Encontrados Bajo Tu Precio Objetivo!</h2>
             
             <div style="background-color: #f3f4f6; padding: 15px; border-radius: 8px; margin: 20px 0;">
-                <h3 style="margin-top: 0; color: #1f2937;">Route: {route['name']}</h3>
-                <p><strong>Date:</strong> {route['date']}</p>
-                <p><strong>Target Price:</strong> ${route['max_price']} USD</p>
-                <p><strong>Best Price Found:</strong> <span style="color: #059669; font-size: 24px; font-weight: bold;">${min_price:.2f}</span></p>
-                <p><strong>Flights Found:</strong> {len(flights)}</p>
+                <h3 style="margin-top: 0; color: #1f2937;">Ruta: {route['name']}</h3>
+                <p><strong>Fecha:</strong> {route['date']}</p>
+                <p><strong>Precio Máximo:</strong> ${route['max_price']} USD</p>
+                <p><strong>Mejor Precio:</strong> <span style="color: #059669; font-size: 24px; font-weight: bold;">${min_price:.0f} USD</span> (ARS {min_price_ars:,.0f})</p>
+                <p><strong>Vuelos Encontrados:</strong> {len(flights)}</p>
             </div>
             
-            <h3 style="color: #1f2937;">Available Flights:</h3>
+            <h3 style="color: #1f2937;">Vuelos Disponibles:</h3>
         """
         
         # Sort by price
         flights_sorted = sorted(flights, key=lambda x: x['price'])
         
-        for i, flight in enumerate(flights_sorted[:5], 1):  # Show top 5 flights
-            stops_info = "Direct Flight ✈️" if flight['is_direct'] else flight['stops']
+        for i, flight in enumerate(flights_sorted[:5], 1):
+            stops_info = "✈️ Vuelo Directo" if flight['is_direct'] else flight['stops']
+            price_ars_display = f"ARS {flight.get('price_ars', 0):,.0f}" if 'price_ars' in flight else 'N/A'
             
             body += f"""
             <div style="border: 1px solid #e5e7eb; border-radius: 8px; padding: 15px; margin: 15px 0; background-color: white;">
-                <h4 style="margin-top: 0; color: #059669;">Option {i}: ${flight['price']:.2f} {flight['currency']}</h4>
-                <p><strong>Route:</strong> {flight['origin']} → {flight['destination']}</p>
-                <p><strong>Airline:</strong> {flight['airline']}</p>
-                <p><strong>Departure:</strong> {flight['departure_time'] or 'N/A'}</p>
-                <p><strong>Arrival:</strong> {flight['arrival_time'] or 'N/A'}</p>
-                <p><strong>Duration:</strong> {flight['duration']}</p>
-                <p><strong>Stops:</strong> {stops_info}</p>
+                <h4 style="margin-top: 0; color: #059669;">Opción {i}: ${flight['price']:.0f} USD ({price_ars_display})</h4>
+                <p><strong>Ruta:</strong> {flight['origin']} → {flight['destination']}</p>
+                <p><strong>Aerolínea:</strong> {flight['airline']}</p>
+                <p><strong>Salida:</strong> {flight['departure_time']}</p>
+                <p><strong>Llegada:</strong> {flight['arrival_time']}</p>
+                <p><strong>Duración:</strong> {flight['duration']}</p>
+                <p><strong>Tipo:</strong> {stops_info}</p>
             </div>
             """
         
         # Add search link
-        search_url = f"https://www.google.com/travel/flights?q=flights%20from%20{route['origin']}%20to%20{route['destination']}%20on%20{route['date']}"
+        search_url = f"https://www.google.com/travel/flights?q=flights%20from%20{route['origin']}%20to%20{route['destination']}%20on%20{route['date']}&hl=es-AR"
         
         body += f"""
             <div style="margin: 30px 0; text-align: center;">
                 <a href="{search_url}" 
                    style="background-color: #2563eb; color: white; padding: 12px 24px; 
                           text-decoration: none; border-radius: 6px; display: inline-block;">
-                    Search on Google Flights
+                    Buscar en Google Flights
                 </a>
             </div>
             
             <p style="color: #6b7280; font-size: 12px; margin-top: 30px;">
-                This is an automated alert from your Flight Price Tracker.<br>
-                Prices may change quickly. Book soon to secure these rates!
+                Esta es una alerta automática de tu Flight Price Tracker.<br>
+                ¡Los precios pueden cambiar rápido! Reserva pronto para asegurar estas tarifas.
             </p>
         </body>
         </html>
@@ -296,45 +378,51 @@ class FlightTracker:
                 server.login(self.config['email_from'], self.email_password)
                 server.send_message(msg)
             
-            print(f"  ✅ Email sent! {len(flights)} flights found, lowest price: ${min_price:.2f}")
+            print(f"  ✅ Email enviado! {len(flights)} vuelos, precio más bajo: ${min_price:.0f} USD (ARS {min_price_ars:,.0f})")
         except Exception as e:
-            print(f"  ❌ Error sending email: {e}")
+            print(f"  ❌ Error enviando email: {e}")
     
     async def check_route(self, route: Dict):
         """Check a single route for flights"""
-        print(f"\n📍 Checking: {route['name']}")
-        print(f"   Date: {route['date']} | Max Price: ${route['max_price']}")
+        print(f"\n📍 Verificando: {route['name']}")
+        print(f"   Fecha: {route['date']} | Precio Máximo: ${route['max_price']} USD")
         
         # Search flights
         flights = await self.search_google_flights(route)
         
         if not flights:
-            print(f"  ℹ️  No flights found or unable to scrape")
+            print(f"  ℹ️  No se encontraron vuelos o no se pudo extraer información")
             return
         
         # Filter flights
         filtered_flights = self.filter_flights(flights, route)
         
-        print(f"  📊 Found {len(flights)} total flights")
-        print(f"  ✓ {len(filtered_flights)} match your criteria")
+        print(f"  📊 Se encontraron {len(flights)} vuelos en total")
+        print(f"  ✓ {len(filtered_flights)} cumplen tus criterios")
         
         if filtered_flights:
+            # Show summary
+            for f in filtered_flights[:3]:
+                print(f"     💰 {f['airline']}: ${f['price']:.0f} USD (ARS {f.get('price_ars', 0):,.0f}) - {f['departure_time']}")
+            
             # Send alert
             self.send_email_alert(route, filtered_flights)
             # Log alert
             self.log_alert(route, filtered_flights)
         else:
-            print(f"  💰 All flights above ${route['max_price']} or don't match filters")
+            if flights:
+                min_price = min(f['price'] for f in flights)
+                print(f"  💰 Todos los vuelos están por encima de ${route['max_price']} USD (mínimo encontrado: ${min_price:.0f})")
     
     async def check_all_routes(self):
         """Check all configured routes for price alerts"""
         print(f"\n{'='*70}")
-        print(f"🔍 Flight Check Started: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+        print(f"🔍 Búsqueda de Vuelos Iniciada: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
         print(f"{'='*70}")
         
         for route in self.config['routes']:
             await self.check_route(route)
-            await asyncio.sleep(3)  # Delay between routes
+            await asyncio.sleep(5)  # Delay between routes
     
     def log_alert(self, route: Dict, flights: List[Dict]):
         """Log alerts to file"""
@@ -342,14 +430,16 @@ class FlightTracker:
             'timestamp': datetime.now().isoformat(),
             'route': route['name'],
             'flights_found': len(flights),
-            'min_price': min(f['price'] for f in flights),
-            'max_price': max(f['price'] for f in flights),
+            'min_price_usd': min(f['price'] for f in flights),
+            'min_price_ars': min(f.get('price_ars', 0) for f in flights),
+            'max_price_usd': max(f['price'] for f in flights),
             'flights': [
                 {
-                    'price': f['price'],
+                    'price_usd': f['price'],
+                    'price_ars': f.get('price_ars'),
                     'airline': f['airline'],
                     'departure': f['departure_time']
-                } for f in flights[:3]  # Log top 3
+                } for f in flights[:5]
             ]
         }
         
@@ -357,16 +447,17 @@ class FlightTracker:
             with open('alerts_log.json', 'a') as f:
                 f.write(json.dumps(log_entry, indent=2) + '\n')
         except Exception as e:
-            print(f"  ⚠️  Error logging: {e}")
+            print(f"  ⚠️  Error en log: {e}")
     
     async def run(self):
         """Main loop to check flights periodically"""
-        print("🚀 Flight Tracker Started!")
-        print(f"📧 Email alerts: {self.config['email_to']}")
-        print(f"⏰ Check interval: every {self.config['check_interval_hours']} hours")
-        print(f"📋 Monitoring {len(self.config['routes'])} routes:")
+        print("🚀 Flight Tracker Iniciado!")
+        print(f"📧 Alertas por email: {self.config['email_to']}")
+        print(f"⏰ Intervalo de búsqueda: cada {self.config['check_interval_hours']} horas")
+        print(f"💱 Tasa de conversión: 1 USD = {self.ars_to_usd_rate} ARS (aproximado)")
+        print(f"📋 Monitoreando {len(self.config['routes'])} rutas:")
         for route in self.config['routes']:
-            print(f"   • {route['name']} ({route['date']}) - max ${route['max_price']}")
+            print(f"   • {route['name']} ({route['date']}) - máx ${route['max_price']} USD")
         
         while True:
             try:
@@ -374,17 +465,17 @@ class FlightTracker:
                 
                 # Wait for next check
                 next_check = datetime.now() + timedelta(hours=self.config['check_interval_hours'])
-                print(f"\n💤 Sleeping until {next_check.strftime('%Y-%m-%d %H:%M:%S')}")
+                print(f"\n💤 Durmiendo hasta {next_check.strftime('%Y-%m-%d %H:%M:%S')}")
                 print(f"{'='*70}\n")
                 
                 await asyncio.sleep(self.config['check_interval_hours'] * 3600)
                 
             except KeyboardInterrupt:
-                print("\n\n👋 Flight Tracker stopped by user")
+                print("\n\n👋 Flight Tracker detenido por el usuario")
                 break
             except Exception as e:
-                print(f"\n❌ Error in main loop: {e}")
-                print("Retrying in 10 minutes...")
+                print(f"\n❌ Error en el bucle principal: {e}")
+                print("Reintentando en 10 minutos...")
                 await asyncio.sleep(600)
 
 async def main():

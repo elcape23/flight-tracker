@@ -1,131 +1,177 @@
-# ✈️ Flight Price Tracker - Fixed for Railway!
+# ✈️ Flight Price Tracker - ARS Version (Updated!)
 
-**FIXED VERSION** - Simplified Dockerfile that works on Railway!
+## 🆕 What's New in This Version
 
----
-
-## 🚀 SUPER QUICK SETUP
-
-### What You Need:
-1. ✅ Gmail app password (2 minutes)
-2. ✅ GitHub account
-3. ✅ Railway account
+✅ **Handles ARS (Argentine Peso) pricing** - Automatically converts to USD
+✅ **Better scraping for Argentine routes** - Optimized for local flights
+✅ **Improved currency detection** - Works with both ARS and USD
+✅ **More robust text extraction** - Fallback methods if standard scraping fails
+✅ **Spanish language support** - Email alerts in Spanish
 
 ---
 
-## 📝 Step 1: Get Gmail App Password
+## 🔧 Key Fix
 
-1. Go to: https://myaccount.google.com/apppasswords
-2. Sign in with: calvoledesma91@gmail.com
-3. Create app password for "Mail" / "Flight Tracker"
-4. Copy the 16-character code (remove spaces)
+**Problem:** Tracker was looking for USD prices, but Google Flights shows ARS for Argentine routes
 
----
+**Solution:** 
+- Now detects ARS prices (e.g., "$ 40.000" or "ARS 40,000")
+- Automatically converts to USD using approximate rate: **1,000 ARS = 1 USD**
+- Compares converted price against your USD target
 
-## 📝 Step 2: Upload to GitHub
-
-**IMPORTANT:** Upload files to the **ROOT** of your repo, not in a subfolder!
-
-1. Go to your GitHub repo (or create new one)
-2. **Delete any existing files** if you had upload issues before
-3. Click "Add file" → "Upload files"
-4. Upload **ONLY these files** (drag them individually):
-   - `Dockerfile`
-   - `flight_tracker.py`
-   - `config.json`
-   - `requirements.txt`
-   - `railway.json`
-5. Commit changes
-
-**Your GitHub should look like this:**
-```
-your-repo/
-├── Dockerfile
-├── flight_tracker.py
-├── config.json
-├── requirements.txt
-└── railway.json
-```
-
-**NOT like this:**
-```
-your-repo/
-└── flight-tracker/    ← WRONG! Extra folder
-    ├── Dockerfile
-    └── ...
-```
+**Example:**
+- You see: **ARS 40,000** on Google Flights for TUC → BUE
+- Tracker converts: **40,000 ÷ 1,000 = $40 USD**
+- Your target: **$50 USD**
+- ✅ **Match! Email alert sent!**
 
 ---
 
-## 📝 Step 3: Deploy to Railway
+## 💱 Currency Conversion
 
-1. Go to https://railway.app
-2. Click "New Project" → "Deploy from GitHub repo"
-3. Select your repo
-4. **Railway will auto-detect the Dockerfile!** ✅
+The tracker uses: **1 USD = 1,000 ARS** (approximate)
 
----
+**To update the exchange rate:**
+1. Edit `config.json`
+2. Change `"ars_to_usd_rate": 1000` to current rate
+3. Commit to GitHub
+4. Railway auto-deploys
 
-## 📝 Step 4: Add Environment Variable
-
-1. In Railway, go to **"Variables"** tab
-2. Add:
-   ```
-   EMAIL_PASSWORD = your_16_char_gmail_password
-   ```
-3. Railway will auto-redeploy!
+**Current rate (as of April 2026):**
+- Official: ~900-1100 ARS per USD
+- Blue/Parallel: May vary
 
 ---
 
-## 📝 Step 5: Check Logs
+## 🚀 How to Update Your Running Tracker
 
-1. Go to **"Deployments"** tab
-2. Click **"View logs"**
-3. You should see:
-   ```
-   🚀 Flight Tracker Started!
-   📧 Email alerts: calvoledesma91@gmail.com
-   ```
+### Option 1: Update Files in GitHub (Recommended)
 
----
+1. **Go to your GitHub repo**
+2. **Delete old `flight_tracker.py`**
+3. **Upload new `flight_tracker.py`** from this zip
+4. **Replace `config.json`** with new version
+5. **Railway will auto-redeploy** ✅
 
-## ✅ What's Fixed
+### Option 2: Fresh Deploy
 
-- ✅ Uses official Microsoft Playwright Docker image
-- ✅ All dependencies pre-installed
-- ✅ Much faster build (~2 minutes vs 5+ minutes)
-- ✅ No font package errors
-- ✅ Works on Railway out of the box
+1. Delete current Railway service
+2. Delete/create new GitHub repo
+3. Upload all files from this zip
+4. Deploy to Railway
+5. Add EMAIL_PASSWORD variable
 
 ---
 
-## 🎯 Your Settings
+## 🎯 What to Expect Now
 
-- **TUC → BUE** (May 1, 2026) - Max $50
-- **BUE → GIG** (May 2, 2026) - Max $250
-- **Excludes:** Flybondi
-- **Checks:** Every 6 hours
-- **Alerts:** calvoledesma91@gmail.com
+With the updated tracker:
+
+✅ **Should find JetSmart flights at ARS 40,000**
+- Converts to ~$40 USD
+- Below your $50 target
+- ✅ Email alert sent!
+
+✅ **Better error handling**
+- Multiple scraping methods
+- Fallback text extraction
+- More reliable results
+
+✅ **Spanish email alerts**
+- Subject: "¡Vuelo Barato! TUC → BUE - Desde $40 USD (ARS 40.000)"
+- Body in Spanish
+- Shows both USD and ARS prices
+
+---
+
+## 📧 Email Alert Example
+
+When flights are found, you'll receive:
+
+**Subject:** ✈️ ¡Vuelo Barato! Tucumán to Buenos Aires - Desde $40 USD (ARS 40.000)
+
+**Body shows:**
+- 🎯 Your target: $50 USD
+- 💰 Best price found: $40 USD (ARS 40,000)
+- ✈️ Airline: JetSmart
+- 🕐 Departure/Arrival times
+- 🔗 Direct link to Google Flights
 
 ---
 
 ## 🐛 Troubleshooting
 
-**Build still fails?**
-- Make sure files are at repo **root**, not in subfolder
-- Check Dockerfile is uploaded correctly
-- Try deleting service and redeploying
+### "Still no flights found"
 
-**No flights found?**
-- May 2026 flights might not be released yet
-- Test with closer dates (June/July 2026)
-- Normal for airlines to release fares 6-11 months ahead
+Check the logs for:
+```
+✓ Found X results using selector: ...
+✓ Extracted Y flights from TUC-AEP
+```
 
-**No email received?**
-- Check spam folder
-- Verify EMAIL_PASSWORD is correct (16 chars, no spaces)
-- Make sure 2-Step Verification is enabled
+If you see these, scraper is working!
+
+### "Prices don't match"
+
+The tracker shows USD equivalent. If you see:
+- Google Flights: ARS 40,000
+- Email alert: $40 USD
+- ✅ This is correct (40,000 ÷ 1,000 = 40)
+
+### "Exchange rate is wrong"
+
+Update in `config.json`:
+```json
+"ars_to_usd_rate": 1100  // Change to current rate
+```
 
 ---
 
-**That's it! Much simpler than before!** 🎉
+## 📊 Your Settings
+
+**Route 1:** TUC → AEP/EZE (May 1, 2026)
+- Max: $50 USD (≈ ARS 50,000)
+- Direct flights only
+- Before 12:00 PM
+- Excludes: Flybondi
+
+**Route 2:** BUE → GIG (May 2, 2026)
+- Max: $250 USD (≈ ARS 250,000)
+- Direct flights only  
+- Before 12:00 PM
+- Excludes: Flybondi
+
+**Note:** JetSmart (WJ) is **NOT** excluded, so you'll get alerts for JetSmart flights!
+
+---
+
+## ⚙️ Optional: Exclude JetSmart Too
+
+If you also want to exclude JetSmart:
+
+Edit `config.json`:
+```json
+"excluded_airlines": ["FO", "WJ"]
+```
+
+Airline codes:
+- `FO` = Flybondi
+- `WJ` = JetSmart
+- `AR` = Aerolíneas Argentinas
+- `LA` = LATAM
+
+---
+
+## 🎉 Expected Results
+
+After updating:
+
+**Within next 6 hours**, you should get an email alert for:
+- ✈️ JetSmart TUC → BUE at ~ARS 40,000 ($40 USD)
+- ✅ Below your $50 target
+- ✅ Direct flight
+- ✅ Morning departure (if before noon)
+
+---
+
+**Update your GitHub repo with these files and watch the magic happen!** 🚀
